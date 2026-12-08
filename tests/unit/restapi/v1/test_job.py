@@ -2192,3 +2192,45 @@ def test_missing_artifact_task_marks_job_failed(
     else:
         logger.exception.assert_called_once_with("Job failed.")
         mlflow.start_run.assert_not_called()
+
+
+def test_metrics_snapshots_paging_returns_every_value_in_step_order(
+    dioptra_client: DioptraClient[DioptraResponseProtocol],
+    auth_account: dict[str, Any],
+    registered_jobs: dict[str, Any],
+) -> None:
+    """Test that following the paging links returns the full metric history.
+
+    The ``index`` query parameter is the position of the first entry in the page,
+    as advertised by the ``next`` link of the paging envelope. Every value must be
+    returned exactly once, ordered by step, even when values are logged out of order.
+    """
+    job_id = registered_jobs["job1"]["id"]
+    num_steps = 25
+    page_length = 10
+
+    # Log the steps out of order to check that pages are ordered by step.
+    for step in [*range(num_steps - 1, 12, -1), *range(0, 13)]:
+        response = dioptra_client.jobs.append_metric_by_id(
+            job_id=job_id,
+            metric_name="loss",
+            metric_value=float(step),
+            metric_step=step,
+        )
+        assert response.status_code == HTTPStatus.OK
+
+    steps: list[int] = []
+    index: int | None = 0
+    while index is not None:
+        response = dioptra_client.jobs.get_metrics_snapshots_by_id(
+            job_id=job_id, metric_name="loss", index=index, page_length=page_length
+        )
+        assert response.status_code == HTTPStatus.OK
+        body = response.json()
+        assert body["index"] == index
+        assert body["totalNumResults"] == num_steps
+        assert len(body["data"]) == min(page_length, num_steps - index)
+        steps.extend(metric["step"] for metric in body["data"])
+        index = index + page_length if "next" in body else None
+
+    assert steps == list(range(num_steps))

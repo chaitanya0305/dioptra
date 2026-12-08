@@ -1219,8 +1219,8 @@ class JobIdMetricsSnapshotsService(object):
         Args:
             job_id: The unique id of the job.
             metric_name: The name of the metric.
-            page_index: The index of the first page to be returned.
-            page_length: The maximum number of experiments to be returned.
+            page_index: The position of the first metric value to be returned.
+            page_length: The maximum number of metric values to be returned.
         Returns:
             The metric history for the requested job and metric if found,
             otherwise an error message.
@@ -1232,12 +1232,34 @@ class JobIdMetricsSnapshotsService(object):
             metric_name=metric_name,
         )
 
-        job_metrics_stmt = select(models.JobMetric).where(
+        filters = (
             models.JobMetric.job_resource_id == job_id,
             models.JobMetric.name == metric_name,
         )
 
-        history = list(db.session.scalars(job_metrics_stmt).unique().all())
+        total_num_metrics = db.session.scalar(
+            select(func.count()).select_from(models.JobMetric).where(*filters)
+        )
+
+        if total_num_metrics is None:
+            log.error(
+                "The database query returned a None when counting the number of "
+                "metric values when it should return a number.",
+            )
+            raise BackendDatabaseError
+
+        # page_index is the position of the first entry in the page, matching the
+        # paging envelope and every other paged endpoint. Order by step so that
+        # consecutive pages neither skip nor repeat entries.
+        job_metrics_stmt = (
+            select(models.JobMetric)
+            .where(*filters)
+            .order_by(models.JobMetric.step)
+            .offset(page_index)
+            .limit(page_length)
+        )
+
+        history = db.session.scalars(job_metrics_stmt).unique().all()
 
         metrics_page = [
             {
@@ -1248,11 +1270,9 @@ class JobIdMetricsSnapshotsService(object):
                 "step": metric.step,
                 "timestamp": metric.timestamp,
             }
-            for metric in history[
-                page_index * page_length : (page_index + 1) * page_length
-            ]
+            for metric in history
         ]
-        return metrics_page, len(history)
+        return metrics_page, total_num_metrics
 
 
 class ExperimentJobService(object):
