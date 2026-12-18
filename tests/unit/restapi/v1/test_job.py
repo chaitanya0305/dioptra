@@ -2192,3 +2192,52 @@ def test_missing_artifact_task_marks_job_failed(
     else:
         logger.exception.assert_called_once_with("Job failed.")
         mlflow.start_run.assert_not_called()
+
+
+def test_job_search_matches_underscore_and_slash(
+    client: FlaskClient,
+    dioptra_client: DioptraClient[DioptraResponseProtocol],
+    auth_account: dict[str, Any],
+    registered_jobs: dict[str, Any],
+) -> None:
+    """Test that job search values containing '_' or '/' match literally."""
+    job1 = registered_jobs["job1"]
+    job = actions.register_job(
+        client=client,
+        queue_id=job1["queue"]["id"],
+        experiment_id=job1["experiment"]["id"],
+        entrypoint_id=job1["entrypoint"]["id"],
+        description="run_a/b",
+        values={},
+        timeout="24h",
+    ).get_json()
+
+    for search in ("description:run_a/b", "run_a/b"):
+        response = dioptra_client.jobs.get(search=search)
+        assert response.status_code == HTTPStatus.OK
+        assert [j["id"] for j in response.json()["data"]] == [job["id"]]
+
+
+def test_get_logs_search_matches_underscore_and_slash(
+    client: FlaskClient,
+    dioptra_client: DioptraClient[DioptraResponseProtocol],
+    registered_jobs: dict[str, Any],
+    registered_job_logs: list[dict[str, Any]],
+) -> None:
+    """Test that log search values containing '_' or '/' match literally."""
+    job_resource_id = registered_jobs["job1"]["id"]
+    dioptra_client.jobs.append_logs_by_id(
+        job_resource_id,
+        [{"severity": "INFO", "loggerName": "io", "message": "saved /data/out.npz"}],
+    )
+
+    def search_logger_names(search: str) -> list[str]:
+        response = client.get(
+            f"/api/v1/jobs/{job_resource_id}/log", query_string={"search": search}
+        )
+        assert response.status_code == HTTPStatus.OK
+        return [record["loggerName"] for record in response.get_json()["data"]]
+
+    assert search_logger_names("logger_name:hello_world.tasks") == ["hello_world.tasks"]
+    assert search_logger_names("message:*/data/*") == ["io"]
+    assert search_logger_names("hello_world") == ["hello_world.tasks"]

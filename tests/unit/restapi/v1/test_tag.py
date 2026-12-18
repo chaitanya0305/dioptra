@@ -297,6 +297,11 @@ def test_tag_search_query(
         expected=tag_expected_list,
         search="name:*tag*",
     )
+    assert_retrieving_tags_works(
+        dioptra_client,
+        expected=[tag1_expected],
+        search="name:tag_one",
+    )
 
 
 def test_cannot_register_existing_tag_name(
